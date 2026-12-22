@@ -151,7 +151,6 @@ This is useful for understanding how expressions are evaluated and for debugging
 
 ## Future Enhancements (for compiler version)
 
-- Tail call optimization
 - More data types (vectors, hash maps, complex, rational)
 - Module system
 - Macro support

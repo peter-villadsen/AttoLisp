@@ -1,44 +1,127 @@
 namespace AttoLisp
 {
+    /// <summary>A global variable. Cells are never removed, so symbols can cache them.</summary>
+    internal sealed class GlobalCell
+    {
+        public readonly Environment Owner;
+        public LispValue Value;
+
+        public GlobalCell(Environment owner, LispValue value)
+        {
+            Owner = owner;
+            Value = value;
+        }
+    }
+
+    /// <summary>
+    /// Variable bindings. The global environment (no parent) uses a dictionary; local ones
+    /// hold only a few variables, so they use arrays searched linearly.
+    /// </summary>
     public class Environment
     {
-        private readonly Dictionary<string, LispValue> _bindings;
         private readonly Environment? _parent;
+        private readonly Dictionary<string, GlobalCell>? _globals;
+        private string[] _names = Array.Empty<string>();
+        private LispValue[] _values = Array.Empty<LispValue>();
+        private int _count;
 
         public Environment(Environment? parent = null)
         {
-            _bindings = new Dictionary<string, LispValue>();
             _parent = parent;
+            if (parent == null) _globals = new Dictionary<string, GlobalCell>();
+        }
+
+        // For function calls. The names array is shared by all calls of a function and is
+        // never written: it is full, so defining another variable reallocates first.
+        internal Environment(Environment parent, string[] names, LispValue[] values)
+        {
+            _parent = parent;
+            _names = names;
+            _values = values;
+            _count = names.Length;
+        }
+
+        // Searches backwards so that the last of any duplicate parameters wins.
+        private int IndexOf(string name)
+        {
+            var names = _names;
+            for (int i = _count - 1; i >= 0; i--)
+                if (names[i] == name) return i;
+            return -1;
         }
 
         public void Define(string name, LispValue value)
         {
-            _bindings[name] = value;
+            if (_globals != null)
+            {
+                if (_globals.TryGetValue(name, out var cell)) cell.Value = value;
+                else _globals.Add(name, new GlobalCell(this, value));
+                return;
+            }
+
+            int i = IndexOf(name);
+            if (i >= 0)
+            {
+                _values[i] = value;
+                return;
+            }
+
+            if (_count == _names.Length)
+            {
+                int capacity = Math.Max(2, _count * 2);
+                Array.Resize(ref _names, capacity);
+                Array.Resize(ref _values, capacity);
+            }
+            _names[_count] = name;
+            _values[_count++] = value;
         }
 
         public LispValue? Lookup(string name)
         {
-            if (_bindings.TryGetValue(name, out var value))
-                return value;
+            var env = this;
+            for (; env._globals == null; env = env._parent!)
+            {
+                int i = env.IndexOf(name);
+                if (i >= 0) return env._values[i];
+            }
+            return env._globals.TryGetValue(name, out var cell) ? cell.Value : null;
+        }
 
-            return _parent?.Lookup(name);
+        internal LispValue? Lookup(LispSymbol symbol)
+        {
+            var name = symbol.Name;
+            var env = this;
+            for (; env._globals == null; env = env._parent!)
+            {
+                int i = env.IndexOf(name);
+                if (i >= 0) return env._values[i];
+            }
+
+            var cell = symbol.Global;
+            if (cell == null || cell.Owner != env)
+            {
+                if (!env._globals.TryGetValue(name, out cell)) return null;
+                symbol.Global = cell;
+            }
+            return cell.Value;
         }
 
         public void Set(string name, LispValue value)
         {
-            if (_bindings.ContainsKey(name))
+            var env = this;
+            for (; env._globals == null; env = env._parent!)
             {
-                _bindings[name] = value;
-                return;
+                int i = env.IndexOf(name);
+                if (i >= 0)
+                {
+                    env._values[i] = value;
+                    return;
+                }
             }
 
-            if (_parent != null)
-            {
-                _parent.Set(name, value);
-                return;
-            }
-
-            throw new Exception($"Undefined variable: {name}");
+            if (!env._globals.TryGetValue(name, out var cell))
+                throw new Exception($"Undefined variable: {name}");
+            cell.Value = value;
         }
     }
 
@@ -71,6 +154,7 @@ namespace AttoLisp
 
         public void PrettyPrintForm(LispValue value, int indent = 0)
         {
+            CheckStack();
             var indentStr = new string(' ', indent * 2);
 
             switch (value)
@@ -154,8 +238,8 @@ namespace AttoLisp
             // Arithmetic operations supporting integers (BigInteger) and decimals
             _globalEnv.Define("+", new LispFunction("+", args =>
             {
-                bool anyDecimal = args.Any(a => a is LispDecimal);
-                if (!args.Any()) return anyDecimal ? new LispDecimal(0m) : new LispInteger(System.Numerics.BigInteger.Zero);
+                bool anyDecimal = HasDecimal(args);
+                if (args.Count == 0) return anyDecimal ? new LispDecimal(0m) : new LispInteger(System.Numerics.BigInteger.Zero);
                 if (anyDecimal)
                 {
                     decimal sum = 0m;
@@ -181,7 +265,7 @@ namespace AttoLisp
                 if (args.Count == 0)
                     throw new Exception("- requires at least one argument");
 
-                bool anyDecimal = args.Any(a => a is LispDecimal);
+                bool anyDecimal = HasDecimal(args);
                 if (args.Count == 1)
                 {
                     return anyDecimal ? new LispDecimal(-ToDecimal(args[0])) : new LispInteger(-ToBigInt(args[0]));
@@ -203,7 +287,7 @@ namespace AttoLisp
 
             _globalEnv.Define("*", new LispFunction("*", args =>
             {
-                bool anyDecimal = args.Any(a => a is LispDecimal);
+                bool anyDecimal = HasDecimal(args);
                 if (anyDecimal)
                 {
                     decimal product = 1m;
@@ -213,7 +297,7 @@ namespace AttoLisp
                 else
                 {
                     System.Numerics.BigInteger product = System.Numerics.BigInteger.One;
-                    if (!args.Any()) return new LispInteger(product);
+                    if (args.Count == 0) return new LispInteger(product);
                     foreach (var arg in args) product *= ToBigInt(arg);
                     return new LispInteger(product);
                 }
@@ -397,18 +481,14 @@ namespace AttoLisp
             {
                 if (args.Count != 1 || args[0] is not LispList list)
                     throw new Exception("car expects a single list argument");
-                if (list.Elements.Count == 0)
-                    return LispNil.Instance;
-                return list.Elements[0];
+                return list.Count == 0 ? LispNil.Instance : list.First;
             }));
 
             _globalEnv.Define("cdr", new LispFunction("cdr", args =>
             {
                 if (args.Count != 1 || args[0] is not LispList list)
                     throw new Exception("cdr expects a single list argument");
-                if (list.Elements.Count == 0)
-                    return LispNil.Instance;
-                return new LispList(list.Elements.Skip(1).ToList());
+                return list.Count == 0 ? LispNil.Instance : list.Rest;
             }));
 
             _globalEnv.Define("cons", new LispFunction("cons", args =>
@@ -417,11 +497,7 @@ namespace AttoLisp
                     throw new Exception("cons expects exactly two arguments");
                 
                 if (args[1] is LispList list)
-                {
-                    var newElements = new List<LispValue> { args[0] };
-                    newElements.AddRange(list.Elements);
-                    return new LispList(newElements);
-                }
+                    return LispList.Cons(args[0], list);
                 return new LispList(new List<LispValue> { args[0], args[1] });
             }));
 
@@ -434,8 +510,17 @@ namespace AttoLisp
                 if (x is LispNil)
                     return LispBoolean.True;
                 if (x is LispList lst)
-                    return lst.Elements.Count == 0 ? LispBoolean.True : LispBoolean.False;
+                    return lst.Count == 0 ? LispBoolean.True : LispBoolean.False;
                 return LispBoolean.False;
+            }));
+
+            _globalEnv.Define("length", new LispFunction("length", args =>
+            {
+                if (args.Count == 1 && args[0] is LispNil)
+                    return new LispInteger(System.Numerics.BigInteger.Zero);
+                if (args.Count != 1 || args[0] is not LispList list)
+                    throw new Exception("length expects a single list argument");
+                return new LispInteger(new System.Numerics.BigInteger(list.Count));
             }));
 
             // Type predicate: list?
@@ -486,9 +571,9 @@ namespace AttoLisp
                 if (args[0] is not LispList list)
                     throw new Exception("nth expects a list as the first argument");
                 var index = ToInt32(args[1]);
-                if (index < 0 || index >= list.Elements.Count)
+                if (index < 0 || index >= list.Count)
                     return LispNil.Instance;
-                return list.Elements[index];
+                return list.ElementAt(index);
             }));
 
             // Convert string to number
@@ -586,7 +671,7 @@ namespace AttoLisp
             _globalEnv.Define("min", new LispFunction("min", args =>
             {
                 if (args.Count == 0) throw new Exception("min expects at least one argument");
-                bool anyDecimal = args.Any(a => a is LispDecimal);
+                bool anyDecimal = HasDecimal(args);
                 if (anyDecimal)
                 {
                     decimal m = ToDecimal(args[0]);
@@ -612,7 +697,7 @@ namespace AttoLisp
             _globalEnv.Define("max", new LispFunction("max", args =>
             {
                 if (args.Count == 0) throw new Exception("max expects at least one argument");
-                bool anyDecimal = args.Any(a => a is LispDecimal);
+                bool anyDecimal = HasDecimal(args);
                 if (anyDecimal)
                 {
                     decimal m = ToDecimal(args[0]);
@@ -634,6 +719,13 @@ namespace AttoLisp
                     return new LispInteger(m);
                 }
             }));
+        }
+
+        private static bool HasDecimal(List<LispValue> args)
+        {
+            foreach (var arg in args)
+                if (arg is LispDecimal) return true;
+            return false;
         }
 
         private bool AreEqual(LispValue a, LispValue b)
@@ -730,170 +822,162 @@ namespace AttoLisp
             };
         }
 
+        /// <summary>
+        /// Throws an ordinary, catchable error while there is still stack left. A real
+        /// stack overflow would terminate the process.
+        /// </summary>
+        internal static void CheckStack()
+        {
+            if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+                throw new Exception("Recursion too deep: out of stack space");
+        }
+
         public LispValue Eval(LispValue expr, Environment? env = null)
         {
             env ??= _globalEnv;
-
-            if (_trace)
+            if (!_trace)
             {
-                Trace(expr.ToString());
-                _traceDepth++;
+                if (expr is LispSymbol symbol) return EvalSymbol(symbol, env);
+                if (expr is not LispList) return expr;
+                CheckStack();
+                return Run(expr, env);
             }
 
-            LispValue result = LispNil.Instance; 
+            CheckStack();
+            Trace(expr.ToString());
+            _traceDepth++;
+            LispValue result = LispNil.Instance;
+            try { return result = Run(expr, env); }
+            finally { _traceDepth--; Trace($"=> {result}"); }
+        }
 
-            try
+        // Applies a closure from native code. Lisp-to-Lisp calls are entered by Run directly.
+        internal LispValue Apply(List<LispValue> body, Environment env)
+        {
+            for (int i = 0; i < body.Count - 1; i++) Eval(body[i], env);
+            return Eval(body[^1], env);
+        }
+
+        // Evaluates in a loop: tail expressions replace expr/env instead of recursing,
+        // so tail calls use no C# stack.
+        private LispValue Run(LispValue expr, Environment env)
+        {
+            // and/or map any falsy final value to nil; remember that across tail calls.
+            bool falsyToNil = false;
+            while (true)
             {
-                result = expr switch
+                LispValue value;
+                if (expr is LispSymbol sym) value = EvalSymbol(sym, env);
+                else if (expr is LispList list && list.Count > 0)
                 {
-                    LispInteger or LispDecimal or LispString or LispDate or LispBoolean => expr,
-                    LispNil => expr,
-                    LispSymbol symbol => EvalSymbol(symbol, env),
-                    LispList list => EvalList(list, env),
-                    _ => throw new Exception($"Cannot evaluate {expr.GetType().Name}")
-                };
+                    if (Step(list, ref expr, ref env, ref falsyToNil) is not { } done)
+                    {
+                        if (_trace) Trace($"tail: {expr}");
+                        continue;
+                    }
+                    value = done;
+                }
+                else value = expr;
+                return falsyToNil && !IsTruthy(value) ? LispNil.Instance : value;
             }
-            finally
+        }
+
+        // Returns a finished value, or null after setting expr/env to the tail expression.
+        private LispValue? Step(LispList list, ref LispValue expr, ref Environment env, ref bool falsyToNil)
+        {
+            var e = list.Elements;
+            if (e[0] is LispSymbol symbol)
             {
-                if (_trace)
+                switch (symbol.Form)
                 {
-                    _traceDepth--;
-                    Trace($"=> {result}");
+                    case SpecialForm.Quote:
+                        if (e.Count != 2) throw new Exception("quote expects exactly one argument");
+                        return e[1];
+                    case SpecialForm.If:
+                        if (e.Count < 3 || e.Count > 4)
+                            throw new Exception("if expects 2 or 3 arguments: (if condition then-expr [else-expr])");
+                        if (IsTruthy(Eval(e[1], env))) { expr = e[2]; return null; }
+                        if (e.Count == 4) { expr = e[3]; return null; }
+                        return LispNil.Instance;
+                    case SpecialForm.And:
+                        if (e.Count == 1) return LispBoolean.True;
+                        for (int i = 1; i < e.Count - 1; i++)
+                            if (!IsTruthy(Eval(e[i], env))) return LispNil.Instance;
+                        falsyToNil = true; expr = e[^1]; return null;
+                    case SpecialForm.Or:
+                        if (e.Count == 1) return LispNil.Instance;
+                        for (int i = 1; i < e.Count - 1; i++)
+                        {
+                            var v = Eval(e[i], env);
+                            if (IsTruthy(v)) return v;
+                        }
+                        falsyToNil = true; expr = e[^1]; return null;
+                    case SpecialForm.Define: return EvalDefine(list, env);
+                    case SpecialForm.Set: return EvalSet(list, env);
+                    case SpecialForm.Lambda: return EvalLambda(list, env);
+                    case SpecialForm.Cond:
+                        if (e.Count < 2) throw new Exception("cond expects at least one clause");
+                        for (int i = 1; i < e.Count; i++)
+                        {
+                            if (e[i] is not LispList clause || clause.Elements.Count == 0)
+                                throw new Exception("cond clauses must be non-empty lists");
+                            var c = clause.Elements;
+                            if (c[0] is LispSymbol { Name: "else" })
+                            {
+                                if (c.Count == 1) throw new Exception("cond else clause requires an expression");
+                                return Body(c, 1, env, ref expr);
+                            }
+                            var test = Eval(c[0], env);
+                            if (IsTruthy(test))
+                            {
+                                // A clause with only a test yields the test's value.
+                                return c.Count == 1 ? test : Body(c, 1, env, ref expr);
+                            }
+                        }
+                        return LispNil.Instance;
+                    case SpecialForm.Let: env = BindLet(list, env); return Body(e, 2, env, ref expr);
+                    case SpecialForm.LetStar: env = BindLetStar(list, env); return Body(e, 2, env, ref expr);
+                    case SpecialForm.LetRec: env = BindLetRec(list, env); return Body(e, 2, env, ref expr);
                 }
             }
 
-            return result;
+            var func = Eval(e[0], env);
+            if (func is not LispFunction function)
+                throw new Exception($"Cannot call {func.GetType().Name} as a function");
+            if (function is not LispClosure closure)
+            {
+                var args = new List<LispValue>(e.Count - 1);
+                for (int i = 1; i < e.Count; i++) args.Add(Eval(e[i], env));
+                return function.Implementation(args);
+            }
+
+            // The evaluated arguments become the variables of the new environment.
+            var values = e.Count == 1 ? Array.Empty<LispValue>() : new LispValue[e.Count - 1];
+            for (int i = 0; i < values.Length; i++) values[i] = Eval(e[i + 1], env);
+            env = closure.Bind(values);
+            return Body(closure.Body, 0, env, ref expr);
+        }
+
+        // Evaluates all but the last form; the last becomes the tail expression.
+        private LispValue? Body(List<LispValue> forms, int start, Environment env, ref LispValue expr)
+        {
+            for (int i = start; i < forms.Count - 1; i++) Eval(forms[i], env);
+            expr = forms[^1];
+            return null;
         }
 
         private LispValue EvalSymbol(LispSymbol symbol, Environment env)
         {
-            var value = env.Lookup(symbol.Name);
+            var value = env.Lookup(symbol);
             if (value == null)
                 throw new Exception($"Undefined symbol: {symbol.Name}");
             return value;
         }
 
-        private LispValue EvalList(LispList list, Environment env)
-        {
-            if (list.Elements.Count == 0)
-                return list;
-
-            var first = list.Elements[0];
-
-            // Handle special forms
-            if (first is LispSymbol symbol)
-            {
-                switch (symbol.Name)
-                {
-                    case "quote":
-                        if (list.Elements.Count != 2)
-                            throw new Exception("quote expects exactly one argument");
-                        return list.Elements[1];
-
-                    case "if":
-                        return EvalIf(list, env);
-
-                    case "and":
-                        return EvalAnd(list, env);
-
-                    case "or":
-                        return EvalOr(list, env);
-
-                    case "define":
-                        return EvalDefine(list, env);
-
-                    case "set!":
-                        return EvalSet(list, env);
-
-                    case "lambda":
-                        return EvalLambda(list, env);
-
-                    case "cond":
-                        return EvalCond(list, env);
-
-                    case "let":
-                        return EvalLet(list, env);
-
-                    case "let*":
-                        return EvalLetStar(list, env);
-
-                    case "letrec":
-                        return EvalLetRec(list, env);
-                }
-            }
-
-            // Function application
-            var func = Eval(first, env);
-            if (func is not LispFunction function)
-                throw new Exception($"Cannot call {func.GetType().Name} as a function");
-
-            var args = list.Elements.Skip(1).Select(e => Eval(e, env)).ToList();
-            return function.Implementation(args);
-        }
-
-        private LispValue EvalIf(LispList list, Environment env)
-        {
-            if (list.Elements.Count < 3 || list.Elements.Count > 4)
-                throw new Exception("if expects 2 or 3 arguments: (if condition then-expr [else-expr])");
-
-            Trace($"If condition: {list.Elements[1]}");
-            var condition = Eval(list.Elements[1], env);
-            bool isTrue = IsTruthy(condition);
-            Trace($"If condition value: {condition} => {(isTrue ? "true" : "false")}");
-
-            if (isTrue)
-            {
-                Trace($"If then-branch: {list.Elements[2]}");
-                return Eval(list.Elements[2], env);
-            }
-            else if (list.Elements.Count == 4)
-            {
-                Trace($"If else-branch: {list.Elements[3]}");
-                return Eval(list.Elements[3], env);
-            }
-            else
-            {
-                return LispNil.Instance;
-            }
-        }
-
-        private LispValue EvalAnd(LispList list, Environment env)
-        {
-            // (and) => t
-            // (and e1 e2 ...) => evaluates left-to-right, short-circuits on first nil/false
-            if (list.Elements.Count == 1)
-                return LispBoolean.True;
-
-            LispValue result = LispBoolean.True;
-            for (int i = 1; i < list.Elements.Count; i++)
-            {
-                result = Eval(list.Elements[i], env);
-                if (!IsTruthy(result))
-                    return LispNil.Instance;
-            }
-            return result;
-        }
-
-        private LispValue EvalOr(LispList list, Environment env)
-        {
-            // (or) => nil
-            // (or e1 e2 ...) => evaluates left-to-right, returns first truthy value or nil
-            if (list.Elements.Count == 1)
-                return LispNil.Instance;
-
-            for (int i = 1; i < list.Elements.Count; i++)
-            {
-                var result = Eval(list.Elements[i], env);
-                if (IsTruthy(result))
-                    return result;
-            }
-            return LispNil.Instance;
-        }
-
         // let: evaluates all binding values in the outer environment, then
         // creates a new environment with all bindings available to the body.
         // (let ((x 1) (y (+ x 1))) body) -- y does NOT see x here.
-        private LispValue EvalLet(LispList list, Environment env)
+        private Environment BindLet(LispList list, Environment env)
         {
             // (let ((name value) ...) body...)
             if (list.Elements.Count < 3)
@@ -916,19 +1000,13 @@ namespace AttoLisp
                 localEnv.Define(nameSym.Name, value);
             }
 
-            LispValue result = LispNil.Instance;
-            for (int i = 2; i < list.Elements.Count; i++)
-            {
-                result = Eval(list.Elements[i], localEnv);
-            }
-
-            return result;
+            return localEnv;
         }
 
         // let*: evaluates bindings sequentially; each value expression sees the
         // bindings introduced earlier in the same let*.
         // (let* ((x 1) (y (+ x 1))) body) -- y sees x here.
-        private LispValue EvalLetStar(LispList list, Environment env)
+        private Environment BindLetStar(LispList list, Environment env)
         {
             // (let* ((name value) ...) body...)
             if (list.Elements.Count < 3)
@@ -953,20 +1031,14 @@ namespace AttoLisp
                 localEnv.Define(nameSym.Name, value);
             }
 
-            LispValue result = LispNil.Instance;
-            for (int i = 2; i < list.Elements.Count; i++)
-            {
-                result = Eval(list.Elements[i], localEnv);
-            }
-
-            return result;
+            return localEnv;
         }
 
         // letrec: all names are visible in all value expressions (mutually
         // recursive bindings). We first create placeholders for all names in a
         // new environment, then evaluate each value in that environment and
         // assign into the existing bindings.
-        private LispValue EvalLetRec(LispList list, Environment env)
+        private Environment BindLetRec(LispList list, Environment env)
         {
             // (letrec ((name value) ...) body...)
             if (list.Elements.Count < 3)
@@ -1001,13 +1073,7 @@ namespace AttoLisp
                 localEnv.Set(nameSym.Name, value);
             }
 
-            LispValue result = LispNil.Instance;
-            for (int i = 2; i < list.Elements.Count; i++)
-            {
-                result = Eval(list.Elements[i], localEnv);
-            }
-
-            return result;
+            return localEnv;
         }
 
         private LispValue EvalDefine(LispList list, Environment env)
@@ -1032,20 +1098,7 @@ namespace AttoLisp
                 }
 
                 var body = list.Elements.Skip(2).ToList();
-                var fn = new LispFunction(nameSymbol.Name, args =>
-                {
-                    if (args.Count != paramNames.Count)
-                        throw new Exception($"{nameSymbol.Name} expects {paramNames.Count} arguments, got {args.Count}");
-
-                    var localEnv = new Environment(env);
-                    for (int i = 0; i < paramNames.Count; i++)
-                        localEnv.Define(paramNames[i], args[i]);
-
-                    LispValue result = LispNil.Instance;
-                    foreach (var expr in body)
-                        result = Eval(expr, localEnv);
-                    return result;
-                });
+                var fn = new LispClosure(nameSymbol.Name, paramNames.ToArray(), body, env, this);
                 env.Define(nameSymbol.Name, fn);
                 return fn;
             }
@@ -1063,20 +1116,7 @@ namespace AttoLisp
                 if (body.Count == 0)
                     throw new Exception("define function form requires a body");
 
-                var fn = new LispFunction(symbol.Name, args =>
-                {
-                    if (args.Count != paramNames.Count)
-                        throw new Exception($"{symbol.Name} expects {paramNames.Count} arguments, got {args.Count}");
-
-                    var localEnv = new Environment(env);
-                    for (int i = 0; i < paramNames.Count; i++)
-                        localEnv.Define(paramNames[i], args[i]);
-
-                    LispValue result = LispNil.Instance;
-                    foreach (var expr in body)
-                        result = Eval(expr, localEnv);
-                    return result;
-                });
+                var fn = new LispClosure(symbol.Name, paramNames.ToArray(), body, env, this);
                 env.Define(symbol.Name, fn);
                 return fn;
             }
@@ -1121,68 +1161,36 @@ namespace AttoLisp
 
             var body = list.Elements.Skip(2).ToList();
 
-            return new LispFunction("lambda", args =>
-            {
-                if (args.Count != paramNames.Count)
-                    throw new Exception($"lambda expects {paramNames.Count} arguments, got {args.Count}");
-
-                var localEnv = new Environment(env);
-                for (int i = 0; i < paramNames.Count; i++)
-                {
-                    localEnv.Define(paramNames[i], args[i]);
-                }
-
-                LispValue result = LispNil.Instance;
-                foreach (var expr in body)
-                {
-                    result = Eval(expr, localEnv);
-                }
-                return result;
-            });
+            return new LispClosure("lambda", paramNames.ToArray(), body, env, this);
         }
 
-        private LispValue EvalCond(LispList list, Environment env)
+    }
+
+    /// <summary>
+    /// A user-defined function, kept as data so the evaluator can enter it without a C# call.
+    /// </summary>
+    public class LispClosure : LispFunction
+    {
+        private readonly string[] _parameters;
+        private readonly Environment _env;
+
+        public List<LispValue> Body { get; }
+
+        public LispClosure(string name, string[] parameters, List<LispValue> body, Environment env, Evaluator evaluator)
+            : base(name, args => evaluator.Apply(body, Bind(name, parameters, env, args.ToArray())))
         {
-            // (cond (test1 expr1 expr2 ...) (test2 expr...) ... (else expr...))
-            if (list.Elements.Count < 2)
-                throw new Exception("cond expects at least one clause");
+            _parameters = parameters;
+            _env = env;
+            Body = body;
+        }
 
-            for (int i = 1; i < list.Elements.Count; i++)
-            {
-                if (list.Elements[i] is not LispList clause || clause.Elements.Count == 0)
-                    throw new Exception("cond clauses must be non-empty lists");
+        public Environment Bind(LispValue[] args) => Bind(Name, _parameters, _env, args);
 
-                var first = clause.Elements[0];
-                bool selected;
-
-                if (first is LispSymbol sym && sym.Name == "else")
-                {
-                    selected = true;
-                }
-                else
-                {
-                    var testVal = Eval(first, env);
-                    selected = IsTruthy(testVal);
-                }
-                if (selected)
-                {
-                    LispValue result = LispNil.Instance;
-                    if (clause.Elements.Count == 1)
-                    {
-                        result = Eval(first, env);
-                        return result;
-                    }
-
-                    for (int j = 1; j < clause.Elements.Count; j++)
-                    {
-                        result = Eval(clause.Elements[j], env);
-                    }
-                    return result;
-                }
-            }
-
-            return LispNil.Instance;
+        private static Environment Bind(string name, string[] parameters, Environment env, LispValue[] args)
+        {
+            if (args.Length != parameters.Length)
+                throw new Exception($"{name} expects {parameters.Length} arguments, got {args.Length}");
+            return new Environment(env, parameters, args);
         }
     }
 }
-

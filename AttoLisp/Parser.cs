@@ -45,6 +45,7 @@ namespace AttoLisp
 
         private LispValue ParseExpression()
         {
+            Evaluator.CheckStack();
             Token token = CurrentToken;
 
             switch (token.Type)
@@ -88,7 +89,7 @@ namespace AttoLisp
                         return LispNil.Instance;
                     if (token.Value.ToLower() == "t")
                         return LispBoolean.True;
-                    return new LispSymbol(token.Value);
+                    return new LispSymbol(string.Intern(token.Value)); // makes name comparisons fast
 
                 case TokenType.LeftParen:
                     return ParseList();

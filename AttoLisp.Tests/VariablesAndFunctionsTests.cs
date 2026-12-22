@@ -54,7 +54,7 @@ namespace AttoLisp.Tests
         {
             var result = Eval("(lambda (x) (* x x))");
             
-            Assert.IsType<LispFunction>(result);
+            Assert.IsAssignableFrom<LispFunction>(result);
         }
 
         [Fact]

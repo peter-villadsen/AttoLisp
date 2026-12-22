@@ -1,5 +1,5 @@
 ; AttoLisp standard library (.al)
-; Commonly used functions: abs, length (lists), map, filter, reduce, range, compose
+; Commonly used functions: abs, map, filter, reduce, range, compose
 ; Note: For string length use built-in (str-length s)
 
 ; Absolute value
@@ -8,26 +8,25 @@
       (- x)
       x))
 
-; Length of a list (recursive)
-(define length (xs)
-  (cond
-    ((= xs nil) 0)
-    ((= (car xs) nil) 0) ; empty list: car yields nil
-    (else (+ 1 (length (cdr xs))))))
+; The list functions below use accumulators so that every loop is a tail call
+; and long lists do not exhaust the stack. empty? and length are built-ins.
 
 ; Map higher-order function
 (define map (f xs)
-  (if (empty? xs)
-      (list)
-      (cons (f (car xs)) (map f (cdr xs)))))
+  (letrec ((loop (lambda (ys acc)
+             (if (empty? ys)
+                 (reverse acc)
+                 (loop (cdr ys) (cons (f (car ys)) acc))))))
+    (loop xs (list))))
 
 ; Filter higher-order function
 (define filter (pred xs)
-  (if (empty? xs)
-      (list)
-      (if (pred (car xs))
-          (cons (car xs) (filter pred (cdr xs)))
-          (filter pred (cdr xs)))))
+  (letrec ((loop (lambda (ys acc)
+             (if (empty? ys)
+                 (reverse acc)
+                 (loop (cdr ys)
+                       (if (pred (car ys)) (cons (car ys) acc) acc))))))
+    (loop xs (list))))
 
 ; Reduce/fold-left
 (define reduce (f acc xs)
@@ -37,9 +36,11 @@
 
 ; Create a list of integers from start to end inclusive
 (define range (start end)
-  (if (> start end)
-      (list)
-      (cons start (range (+ start 1) end))))
+  (letrec ((loop (lambda (i acc)
+             (if (> i end)
+                 (reverse acc)
+                 (loop (+ i 1) (cons i acc))))))
+    (loop start (list))))
 
 ; Function composition
 (define compose (f g)
@@ -48,25 +49,21 @@
 
 ; Boolean ops are provided by built-ins: and, or, not, xor
 
-; Is list empty?
-(define empty? (xs)
-  (if (or (= xs nil) (= (car xs) nil))
-      t
-      nil))
-
 ; Reverse a list
 (define reverse (xs)
-  (define rev (lambda (acc ys)
-    (if (or (= ys nil) (= (car ys) nil))
-        acc
-        (rev (cons (car ys) acc) (cdr ys)))))
-  (rev (list) xs))
+  (letrec ((loop (lambda (acc ys)
+             (if (empty? ys)
+                 acc
+                 (loop (cons (car ys) acc) (cdr ys))))))
+    (loop (list) xs)))
 
 ; Merge/append two lists
 (define merge (a b)
-  (if (or (= a nil) (= (car a) nil))
-      b
-      (cons (car a) (merge (cdr a) b))))
+  (letrec ((loop (lambda (ys acc)
+             (if (empty? ys)
+                 acc
+                 (loop (cdr ys) (cons (car ys) acc))))))
+    (loop (reverse a) b)))
 
 ; Standard aliases for list head and tail
 (define first (xs)

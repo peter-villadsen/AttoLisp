@@ -2,7 +2,18 @@
 {
     internal class Program
     {
+        // Lisp recursion that is not a tail call uses C# stack, and the default 1 MB
+        // allows only a little over 1,000 levels.
+        private const int StackSize = 64 * 1024 * 1024;
+
         static void Main(string[] args)
+        {
+            var thread = new Thread(() => Run(args), StackSize);
+            thread.Start();
+            thread.Join();
+        }
+
+        private static void Run(string[] args)
         {
             // Parse command line switches and positional script files
             bool traceEval = false;
@@ -59,58 +70,22 @@
             var stdlibPath = Path.Combine(AppContext.BaseDirectory, "stdlib.al");
             if (File.Exists(stdlibPath))
             {
-                try
-                {
-                    var exprs = ParseFile(stdlibPath);
-                    foreach (var expr in exprs)
-                    {
-                        // Evaluate for side-effects (defines), do not print results
-                        evaluator.Eval(expr);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    WriteFriendlyParseError("standard library", ex);
-                }
+                RunFile(evaluator, stdlibPath, "standard library", traceParse: false);
             }
 
             if (scriptPaths.Count > 0)
             {
                 foreach (var path in scriptPaths)
                 {
-                    try
+                    if (!File.Exists(path))
                     {
-                        if (!File.Exists(path))
-                        {
-                            Console.ForegroundColor = ConsoleColor.Yellow;
-                            Console.WriteLine($"Warning: File not found: {path}");
-                            Console.ResetColor();
-                            continue;
-                        }
-
-                        var exprs = ParseFile(path);
-
-                        foreach (var expr in exprs)
-                        {
-                            if (traceParse)
-                            {
-                                // When parse tracing is enabled, pretty-print
-                                // each top-level form from script files.
-                                Console.ForegroundColor = ConsoleColor.DarkGray;
-                                Console.WriteLine($"[parse {Path.GetFileName(path)}]");
-                                Console.ResetColor();
-                                evaluator.PrettyPrintForm(expr);
-                            }
-
-                            // Evaluate script forms for side-effects; don't echo like REPL
-                            var _ = evaluator.Eval(expr);
-                        }
+                        Console.ForegroundColor = ConsoleColor.Yellow;
+                        Console.WriteLine($"Warning: File not found: {path}");
+                        Console.ResetColor();
+                        continue;
                     }
-                    catch (Exception ex)
-                    {
-                        var displayName = Path.GetFileName(path);
-                        WriteFriendlyParseError(displayName, ex);
-                    }
+
+                    RunFile(evaluator, path, Path.GetFileName(path), traceParse);
                 }
                 
                 if (!enterRepl)
@@ -173,6 +148,58 @@
 
                 Console.WriteLine();
             }
+        }
+
+        // Evaluates every form in a file for its side effects; results are not printed.
+        private static void RunFile(Evaluator evaluator, string path, string label, bool traceParse)
+        {
+            List<LispValue> exprs;
+            try
+            {
+                exprs = ParseFile(path);
+            }
+            catch (IOException ex)
+            {
+                WriteError($"Cannot read {label}: {ex.Message}");
+                return;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                WriteError($"Cannot read {label}: {ex.Message}");
+                return;
+            }
+            catch (Exception ex)
+            {
+                WriteFriendlyParseError(label, ex);
+                return;
+            }
+
+            try
+            {
+                foreach (var expr in exprs)
+                {
+                    if (traceParse)
+                    {
+                        Console.ForegroundColor = ConsoleColor.DarkGray;
+                        Console.WriteLine($"[parse {label}]");
+                        Console.ResetColor();
+                        evaluator.PrettyPrintForm(expr);
+                    }
+
+                    evaluator.Eval(expr);
+                }
+            }
+            catch (Exception ex)
+            {
+                WriteError($"Error while running {label}: {ex.Message}");
+            }
+        }
+
+        private static void WriteError(string message)
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine(message);
+            Console.ResetColor();
         }
 
         internal static List<LispValue> ParseFile(string path)
