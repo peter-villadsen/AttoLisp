@@ -58,6 +58,16 @@
         (concat "(" printed ")")
         printed)))
 
+; Helper: like print-with-parens, but also parenthesizes equal precedence.
+; Needed where regrouping changes the meaning: a - (b + c), -(a + b), (x^2)^3
+(define print-with-strict-parens (expr parent-op)
+  (let ((printed (print-expr expr)))
+    (if (and (list? expr)
+             (<= (precedence (operator expr)) (precedence parent-op))
+             (> (precedence (operator expr)) 0))
+        (concat "(" printed ")")
+        printed)))
+
 ; Print addition: a + b + c
 (define print-sum (expr)
   (let ((terms (print-list (operands expr))))
@@ -69,12 +79,12 @@
     (cond
       ; Unary: (- x) -> "-x"
       ((= (length ops) 1)
-       (concat "-" (print-with-parens (car ops) '-)))
+       (concat "-" (print-with-strict-parens (car ops) '-)))
       ; Binary: (- a b) -> "a - b"
       (else
        (concat (print-with-parens (first-operand expr) '-)
                " - "
-               (print-with-parens (second-operand expr) '-))))))
+               (print-with-strict-parens (second-operand expr) '-))))))
 
 ; Print multiplication: smart formatting
 (define print-product (expr)
@@ -100,7 +110,7 @@
 
 ; Print power: superscript
 (define print-power (expr)
-  (concat (print-with-parens (first-operand expr) '^)
+  (concat (print-with-strict-parens (first-operand expr) '^)
           "^{"
           (print-expr (second-operand expr))
           "}"))

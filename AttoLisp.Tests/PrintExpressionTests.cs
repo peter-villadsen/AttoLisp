@@ -229,5 +229,20 @@ namespace AttoLisp.Tests
                 Assert.Equal("\\cos(x)", ((LispString)r).Value);
             }
         }
+
+        [Theory]
+        [InlineData("(- (- x 1) (+ 1 x))", @"x - 1 - (1 + x)")]
+        [InlineData("(- a (- b c))", @"a - (b - c)")]
+        [InlineData("(- a (* b c))", @"a - b \cdot c")]
+        [InlineData("(- a (sin x))", @"a - \sin(x)")]
+        [InlineData("(- (+ a b))", @"-(a + b)")]
+        [InlineData("(- (- x))", @"-(-x)")]
+        [InlineData("(^ (^ x 2) 3)", @"(x^{2})^{3}")]
+        [InlineData("(^ (sin x) 2)", @"\sin(x)^{2}")]
+        public void PrintExpr_KeepsGrouping_AtEqualPrecedence(string expression, string expected)
+        {
+            var result = Eval($"(print-expr '{expression})");
+            Assert.Equal(expected, ((LispString)result).Value);
+        }
     }
 }
