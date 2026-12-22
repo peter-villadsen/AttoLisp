@@ -86,19 +86,39 @@
                " - "
                (print-with-strict-parens (second-operand expr) '-))))))
 
-; Print multiplication: smart formatting
+; Helper: does the printed text start with one of the given characters?
+(define starts-with-any? (text chars)
+  (and (> (str-length text) 0)
+       (>= (index-of chars (substr text 0 1)) 0)))
+
+; Helper: print a factor that follows another one; negative numbers get parentheses
+(define print-later-factor (expr)
+  (let ((printed (print-with-parens expr '*)))
+    (if (starts-with-any? printed "-")
+        (concat "(" printed ")")
+        printed)))
+
+; Helper: append the remaining factors to the text printed so far
+(define print-factors (text previous factors)
+  (if (empty? factors)
+      text
+      (let ((printed (print-later-factor (car factors))))
+        (print-factors
+          (if (and (number? previous)
+                   (not (starts-with-any? printed "0123456789")))
+              (concat text printed)              ; 2x
+              (concat text " \\cdot " printed))  ; x \cdot y, 2 \cdot 3
+          (car factors)
+          (cdr factors)))))
+
+; Print multiplication: a number directly before a non-number is written without \cdot
 (define print-product (expr)
-  (let ((left (first-operand expr))
-        (right (second-operand expr)))
-    (cond
-      ; Number × anything -> implicit multiplication "2x"
-      ((number? left)
-       (concat (print-expr left) (print-with-parens right '*)))
-      ; Otherwise use \cdot for clarity
-      (else
-       (concat (print-with-parens left '*)
-               " \\cdot "
-               (print-with-parens right '*))))))
+  (let ((factors (operands expr)))
+    (if (empty? factors)
+        "1"
+        (print-factors (print-with-parens (car factors) '*)
+                       (car factors)
+                       (cdr factors)))))
 
 ; Print division: use \frac
 (define print-fraction (expr)

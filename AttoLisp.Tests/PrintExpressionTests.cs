@@ -244,5 +244,23 @@ namespace AttoLisp.Tests
             var result = Eval($"(print-expr '{expression})");
             Assert.Equal(expected, ((LispString)result).Value);
         }
+
+        [Theory]
+        [InlineData("(* a b c)", @"a \cdot b \cdot c")]
+        [InlineData("(* 2 x y)", @"2x \cdot y")]
+        [InlineData("(* 2 3)", @"2 \cdot 3")]
+        [InlineData("(* 2 3 x)", @"2 \cdot 3x")]
+        [InlineData("(* 2 (^ 3 x))", @"2 \cdot 3^{x}")]
+        [InlineData("(* 2 (* 3 x))", @"2 \cdot 3x")]
+        [InlineData("(* 2 -3)", @"2(-3)")]
+        [InlineData("(* x -3)", @"x \cdot (-3)")]
+        [InlineData("(* -3 x)", @"-3x")]
+        [InlineData("(* x (+ a b) y)", @"x \cdot (a + b) \cdot y")]
+        [InlineData("(* x)", @"x")]
+        public void PrintExpr_Product_KeepsAllFactorsDistinct(string expression, string expected)
+        {
+            var result = Eval($"(print-expr '{expression})");
+            Assert.Equal(expected, ((LispString)result).Value);
+        }
     }
 }
