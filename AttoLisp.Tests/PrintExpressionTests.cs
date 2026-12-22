@@ -262,5 +262,22 @@ namespace AttoLisp.Tests
             var result = Eval($"(print-expr '{expression})");
             Assert.Equal(expected, ((LispString)result).Value);
         }
+
+        [Theory]
+        [InlineData("(^ -2 2)", @"(-2)^{2}")]
+        [InlineData("(^ 2 -2)", @"2^{-2}")]
+        [InlineData("(- a -3)", @"a - (-3)")]
+        [InlineData("(- -3)", @"-(-3)")]
+        [InlineData("(- -3 a)", @"-3 - a")]
+        [InlineData("(^ (exp x) 2)", @"(e^{x})^{2}")]
+        [InlineData("(* 8 x (sin x))", @"8x \cdot \sin(x)")]
+        [InlineData("(* 2 (exp x))", @"2e^{x}")]
+        [InlineData("(* 2 (f x))", @"2f(x)")]
+        [InlineData("(- a (exp x))", @"a - e^{x}")]
+        public void PrintExpr_UsesParentheses_OnlyWhereNeeded(string expression, string expected)
+        {
+            var result = Eval($"(print-expr '{expression})");
+            Assert.Equal(expected, ((LispString)result).Value);
+        }
     }
 }

@@ -40,8 +40,8 @@
   (cond
     ((or (= op '+) (= op '-)) 1)
     ((or (= op '*) (= op '/)) 2)
-    ((= op '^) 3)
-    (else 0)))
+    ((or (= op '^) (= op 'exp)) 3) ; exp prints as a power, e^{x}
+    (else 4)))                     ; functions bring their own parentheses
 
 ; Helper: check if subexpression needs parentheses
 (define needs-parens? (expr parent-op)
@@ -58,13 +58,14 @@
         (concat "(" printed ")")
         printed)))
 
-; Helper: like print-with-parens, but also parenthesizes equal precedence.
-; Needed where regrouping changes the meaning: a - (b + c), -(a + b), (x^2)^3
+; Helper: like print-with-parens, but also parenthesizes equal precedence and
+; negative numbers. Needed where dropping the parentheses changes the meaning:
+; a - (b + c), -(a + b), (x^2)^3, (-2)^2
 (define print-with-strict-parens (expr parent-op)
   (let ((printed (print-expr expr)))
-    (if (and (list? expr)
-             (<= (precedence (operator expr)) (precedence parent-op))
-             (> (precedence (operator expr)) 0))
+    (if (if (list? expr)
+            (<= (precedence (operator expr)) (precedence parent-op))
+            (and (number? expr) (< expr 0)))
         (concat "(" printed ")")
         printed)))
 
