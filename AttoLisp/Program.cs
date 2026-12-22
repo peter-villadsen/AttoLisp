@@ -54,7 +54,7 @@
                 enterRepl = true;
             }
 
-            Console.WriteLine("AttoLisp Interpreter v0.2");
+            Console.WriteLine($"AttoLisp Interpreter v{typeof(Program).Assembly.GetName().Version?.ToString(3)}");
             if (traceEval)
             {
                 Console.WriteLine("[trace] Evaluation tracing enabled");

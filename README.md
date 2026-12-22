@@ -1,7 +1,6 @@
 # AttoLisp - A Small Lisp Interpreter
 
-[![.NET Tests](https://github.com/peter-villadsen/AttoLisp/actions/workflows/dotnet.yml/badge.svg)](https://github.com/peter-villadsen/AttoLisp/actions/workflows/dotnet.yml)
-[![codecov](https://codecov.io/gh/peter-villadsen/AttoLisp/branch/main/graph/badge.svg)](https://codecov.io/gh/peter-villadsen/AttoLisp)
+[![.NET Tests](https://github.com/peter-villadsen/AttoLisp/actions/workflows/dotnet-test.yml/badge.svg?branch=main)](https://github.com/peter-villadsen/AttoLisp/actions/workflows/dotnet-test.yml)
 
 A minimal Lisp interpreter implementation in C# with support for arithmetic, strings, dates, and basic functional programming constructs.
 
@@ -21,28 +20,37 @@ cd AttoLisp
 
 When you start AttoLisp with `--trace` or `-t`, the evaluator prints a trace of what it is doing:
 
-- Each top-level evaluation: `Eval: <expression>`
-- Function calls: `Call: name(arg1, arg2, ...)` followed by `Result: <result>`
-- `if` forms:
-  - `If condition: <cond-expr>`
-  - `If condition value: <value> => true|false`
-  - `If then-branch: <expr>` or `If else-branch: <expr>`
+- Each expression, indented by nesting depth, followed by `=> <result>`
+- `tail: <expression>` when evaluation continues with a tail expression, such as the
+  chosen branch of an `if` or the body of a called function. A chain of tail
+  expressions prints a single `=>` result at the end.
 
 This is useful for understanding how expressions are evaluated and for debugging.
+
+## Releases
+
+Push a version tag to test, package and publish a release for Windows, Linux and
+macOS (Apple silicon). Only the Windows build is tested.
+
+```bash
+git tag v0.3.0
+git push origin v0.3.0
+```
 
 ## Architecture
 
 ### Components
 
 1. **LispValue.cs** - Core data types
-   - `LispNumber` - Numeric values (double precision)
+   - `LispInteger` - Integers of any size
+   - `LispDecimal` - Decimal numbers
    - `LispString` - String values
    - `LispDate` - DateTime values
    - `LispSymbol` - Variable/function names
    - `LispList` - List structures
    - `LispBoolean` - Boolean values (t/nil)
    - `LispNil` - Null/empty value
-   - `LispFunction` - Function values
+   - `LispFunction` - Function values (`LispClosure` for user-defined ones)
 
 2. **Tokenizer.cs** - Lexical analysis
    - Breaks input into tokens
