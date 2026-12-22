@@ -1,0 +1,113 @@
+name: Release
+
+# Push a tag such as v0.3.0 to test, package and publish a release.
+# Pull requests that change this file build the packages without publishing them.
+on:
+  push:
+    tags: [ 'v*' ]
+  pull_request:
+    paths: [ '.github/workflows/release.yml' ]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    permissions:
+      contents: read
+      checks: write
+    uses: ./.github/workflows/dotnet-test.yml
+
+  package:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - { rid: win-x64, os: windows-latest }
+          - { rid: linux-x64, os: ubuntu-latest }
+          - { rid: osx-arm64, os: macos-latest } # built on macOS so the executable is signed
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      RID: ${{ matrix.rid }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Determine version
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Tag must look like v1.2.3 or v1.2.3-beta.1"
+              exit 1
+            fi
+          else
+            version=0.0.0-dev
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "PACKAGE=AttoLisp-$version-$RID" >> "$GITHUB_ENV"
+
+      - name: Publish
+        run: |
+          dotnet publish AttoLisp/AttoLisp.csproj --configuration Release --runtime "$RID" \
+            --self-contained -p:PublishSingleFile=true -p:DebugType=none \
+            -p:Version="$VERSION" --output "$PACKAGE"
+          cp LICENSE README.md "$PACKAGE/"
+
+      - name: Check the Windows executable
+        if: matrix.rid == 'win-x64'
+        run: |
+          echo '(print (length (range 1 5000)))' > check.al
+          "./$PACKAGE/AttoLisp.exe" check.al | tee output.txt
+          grep -qx '5000' <(tr -d '\r' < output.txt)
+
+      - name: Create archive (zip)
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: Compress-Archive -Path $env:PACKAGE -DestinationPath "$env:PACKAGE.zip"
+
+      - name: Create archive (tar.gz)
+        if: matrix.rid != 'win-x64'
+        run: tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
+
+      - name: Upload package
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.rid }}
+          path: |
+            AttoLisp-*.zip
+            AttoLisp-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: packages
+          merge-multiple: true
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          options=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" packages/* --verify-tag --generate-notes "${options[@]}"
